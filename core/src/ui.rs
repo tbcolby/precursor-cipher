@@ -7,6 +7,7 @@
 
 use zeroize::Zeroize;
 
+use crate::breaker::{guesses, practice, Guess};
 use crate::ciphers::{frequencies, CipherKey, CipherType, KeyKind, VIGENERE_MAX};
 use crate::entropy::Entropy;
 use crate::record::{new_key, Record, RECORD_VERSION};
@@ -35,6 +36,8 @@ pub enum Screen {
     Select,
     Input,
     Key,
+    /// The keys that make the message read most like English.
+    Break,
     Output,
     Frequency,
     Saved,
@@ -98,6 +101,8 @@ pub struct Ui {
     /// Digits typed so far for the numeric key.
     digits: String,
     key: Option<CipherKey>,
+    pub guesses: Vec<Guess>,
+    pub guess: usize,
     pub output: String,
     pub output_saved: bool,
     pub freq: [u32; 26],
@@ -164,6 +169,8 @@ impl Ui {
             number: 3,
             digits: String::new(),
             key: None,
+            guesses: Vec::new(),
+            guess: 0,
             output: String::new(),
             output_saved: false,
             freq: [0; 26],
@@ -208,6 +215,7 @@ impl Ui {
         self.digits.zeroize();
         self.output.zeroize();
         self.key = None;
+        self.guesses.clear();
         self.output_saved = false;
     }
 
@@ -217,6 +225,7 @@ impl Ui {
             Screen::Select => self.key_select(key),
             Screen::Input => self.key_input(key),
             Screen::Key => self.key_key(key),
+            Screen::Break => self.key_break(key),
             Screen::Output => self.key_output(key, rng),
             Screen::Frequency => self.key_frequency(key),
             Screen::Saved => self.key_saved(key),
@@ -260,7 +269,7 @@ impl Ui {
             }
             Input::Enter => {
                 if self.input.is_empty() {
-                    self.status = "Type a message first".into();
+                    self.input.push_str(&practice(self.cipher, self.mode == Mode::Decrypt));
                 } else if self.cipher.key_kind() == KeyKind::None {
                     self.run(CipherKey::new(self.cipher, 0, ""));
                 } else {
@@ -282,6 +291,10 @@ impl Ui {
     }
 
     fn key_key(&mut self, key: Input) -> Effect {
+        if key == Input::F(3) {
+            self.look_for_key();
+            return Effect::None;
+        }
         match self.cipher.key_kind() {
             KeyKind::Number { min, max, .. } => match key {
                 Input::Left | Input::Down => {
@@ -330,6 +343,42 @@ impl Ui {
         }
         Effect::None
     }
+
+    /// Try the keys there are, or the likely ones, and list what reads like English.
+    fn look_for_key(&mut self) {
+        if self.mode == Mode::Encrypt {
+            self.status = "Only a hidden message can be broken: pick Decrypt".into();
+            return;
+        }
+        self.guesses = guesses(self.cipher, &self.input);
+        self.guess = 0;
+        if self.guesses.is_empty() {
+            self.status = "Too few letters to go on".into();
+        } else {
+            self.screen = Screen::Break;
+        }
+    }
+
+    fn key_break(&mut self, key: Input) -> Effect {
+        match key {
+            Input::Up => self.guess = self.guess.saturating_sub(1),
+            Input::Down => self.guess = (self.guess + 1).min(self.guesses.len().saturating_sub(1)),
+            Input::Enter if self.guess < self.guesses.len() => {
+                let found = self.guesses.swap_remove(self.guess);
+                self.guesses.clear();
+                self.run(Ok(found.key));
+            }
+            k if k.is_back() => {
+                self.guesses.clear();
+                self.screen = Screen::Key;
+            }
+            _ => {}
+        }
+        Effect::None
+    }
+
+    /// What the message becomes with the chosen guess.
+    pub fn guess_preview(&self) -> String { self.guesses.get(self.guess).map_or(String::new(), |g| self.apply(&g.key)) }
 
     /// What the message becomes with the number on the dial (shift or rails).
     /// Turning the dial in decrypt mode until this reads as words is how
@@ -871,11 +920,49 @@ mod tests {
     }
 
     #[test]
-    fn enter_on_empty_input_explains() {
+    fn enter_on_empty_input_brings_a_message() {
         let mut ui = Ui::new();
         pick(&mut ui, CipherType::Caesar);
         press(&mut ui, &[Input::Enter]);
         assert_eq!(ui.screen, Screen::Input);
-        assert_eq!(ui.status, "Type a message first");
+        assert!(ui.input.starts_with("The harbour master"));
+        press(&mut ui, &[Input::Enter, Input::F(3)]);
+        assert_eq!(ui.screen, Screen::Key, "nothing to break while encrypting");
+        assert!(!ui.status.is_empty());
+    }
+
+    #[test]
+    fn a_hidden_message_is_broken_and_opened() {
+        let mut ui = Ui::new();
+        press(&mut ui, &[Input::Char('m')]);
+        pick(&mut ui, CipherType::Vigenere);
+        press(&mut ui, &[Input::Enter, Input::Enter, Input::F(3)]);
+        assert_eq!(ui.screen, Screen::Break);
+        assert_eq!(ui.guesses[0].key.describe(), "key=PEBBLE");
+        assert!(ui.guess_preview().starts_with("When the tide"));
+        for _ in 0..20 {
+            press(&mut ui, &[Input::Down]);
+        }
+        assert_eq!(ui.guess, ui.guesses.len() - 1);
+        for _ in 0..20 {
+            press(&mut ui, &[Input::Up]);
+        }
+        press(&mut ui, &[Input::Enter]);
+        assert_eq!((ui.screen, ui.key_info().as_str()), (Screen::Output, "key=PEBBLE"));
+        assert!(ui.output.starts_with("When the tide"));
+        assert!(ui.guesses.is_empty());
+        // Back from the guesses leaves none behind.
+        press(&mut ui, &[Input::Backspace]);
+        pick(&mut ui, CipherType::RailFence);
+        press(&mut ui, &[Input::Enter, Input::Enter, Input::F(3), Input::F(4)]);
+        assert_eq!(ui.screen, Screen::Key);
+        assert!(ui.guesses.is_empty());
+        // Letters alone make a guess.
+        press(&mut ui, &[Input::Backspace, Input::F(4)]);
+        pick(&mut ui, CipherType::Caesar);
+        type_str(&mut ui, "123 !?");
+        press(&mut ui, &[Input::Enter, Input::F(3)]);
+        assert_eq!(ui.screen, Screen::Key);
+        assert_eq!(ui.status, "Too few letters to go on");
     }
 }

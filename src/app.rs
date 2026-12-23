@@ -2,6 +2,7 @@
 //! made by `cipher_workshop_core::Ui`; this file maps keys to it, carries out
 //! its effects, and draws its state.
 
+use cipher_workshop_core::breaker::ENGLISH;
 use cipher_workshop_core::ciphers::frequency_hint;
 use cipher_workshop_core::record::{is_record_key, key_line, show_spaces};
 use cipher_workshop_core::{CipherType, Effect, Entropy, EntropyError, Input, KeyKind, Mode, Record, Saved, Screen, Ui};
@@ -113,6 +114,11 @@ impl App {
     }
 
     pub fn on_key(&mut self, key: Key) -> Action {
+        // The one search that takes most of a second: say so first.
+        if key == Key::F(3) && self.ui.screen == Screen::Key && self.ui.mode == Mode::Decrypt && self.ui.cipher == CipherType::Substitution {
+            self.ui.status = "Trying alphabets…".into();
+            self.draw();
+        }
         match self.ui.on_key(to_input(key), &mut TrngSource(&self.trng)) {
             Effect::None => {}
             Effect::Leave => return Action::Leave,
@@ -192,6 +198,7 @@ impl App {
             Screen::Select => self.draw_select(),
             Screen::Input => self.draw_input(),
             Screen::Key => self.draw_key(),
+            Screen::Break => self.draw_break(),
             Screen::Output => self.draw_output(),
             Screen::Frequency => self.draw_frequency(),
             Screen::Saved => self.draw_saved(),
@@ -225,7 +232,7 @@ impl App {
         };
         let mut y = self.canvas.header(&format!("{} · {}", c.label(), self.ui.mode.label()));
         let bottom = self.footer_and_status("type · ⏎ next · F4 back");
-        y += self.canvas.text(y, GlyphStyle::Small, &format!("Type the {} ({}/200):", what, self.ui.input.len()));
+        y += self.canvas.text(y, GlyphStyle::Small, &format!("Type the {} ({}/200){}:", what, self.ui.input.len(), if self.ui.input.is_empty() { ", or press Enter for one" } else { "" }));
         let mut shown = Zeroizing::new(String::with_capacity(self.ui.input.len() + 1));
         shown.push_str(&self.ui.input);
         shown.push('_');
@@ -240,20 +247,16 @@ impl App {
         y += 4;
         match c.key_kind() {
             KeyKind::Number { .. } => {
-                let bottom = self.footer_and_status("←→ or digits · ⏎ run · Backspace back");
+                let bottom = self.footer_and_status(match self.ui.mode {
+                    Mode::Encrypt => "←→ or digits · ⏎ run · Backspace back",
+                    Mode::Decrypt => "←→ turn · ⏎ run · F3 break it · Backspace back",
+                });
                 let name = if c == CipherType::Caesar { "Shift" } else { "Rails" };
                 y += self.canvas.text(y, GlyphStyle::Bold, &format!("{}:  ◂ {} ▸", name, self.ui.number));
                 if c == CipherType::Caesar {
-                    let s = self.ui.number;
-                    let pair = |i: u8| {
-                        let (plain, cipher) = ((b'A' + i) as char, (b'A' + (i + s) % 26) as char);
-                        match self.ui.mode {
-                            Mode::Encrypt => format!("{plain}→{cipher}"),
-                            Mode::Decrypt => format!("{cipher}→{plain}"),
-                        }
-                    };
-                    let preview = format!("{}  {}  {}", pair(0), pair(1), pair(25));
-                    y += self.canvas.text(y, GlyphStyle::Regular, &preview);
+                    y = self.draw_alphabets(y + 4);
+                } else {
+                    y = self.draw_rails(y + 4);
                 }
                 let label = match self.ui.mode {
                     Mode::Encrypt => "Your message becomes:",
@@ -263,7 +266,10 @@ impl App {
                 self.message(y, bottom, c, &Zeroizing::new(self.ui.preview()));
             }
             KeyKind::Letters { max } => {
-                let bottom = self.footer_and_status("letters · ⏎ run · F4 back");
+                let bottom = self.footer_and_status(match self.ui.mode {
+                    Mode::Encrypt => "letters · ⏎ run · F4 back",
+                    Mode::Decrypt => "letters · ⏎ run · F3 break it · F4 back",
+                });
                 let mut shown = Zeroizing::new(String::with_capacity(self.ui.key_text.len() + 1));
                 shown.push_str(&self.ui.key_text);
                 shown.push('_');
@@ -277,6 +283,84 @@ impl App {
                 self.footer_and_status("Backspace back");
             }
         }
+    }
+
+    /// The alphabet over the shifted one, sliding as the dial turns.
+    fn draw_alphabets(&self, y: isize) -> isize {
+        const STEP: isize = 12;
+        let s = &self.canvas;
+        let h = s.line_height(GlyphStyle::Monospace);
+        let x = |i: isize| MARGIN + 4 + i * STEP;
+        for i in 0..26 {
+            let cipher = (b'A' + (i as u8 + self.ui.number) % 26) as char;
+            for (row, c) in [(0, (b'a' + i as u8) as char), (1, cipher)] {
+                let p = Point::new(x(i), y + 3 + row * (h + 5));
+                s.text_in(p, Point::new(p.x + STEP + 6, p.y + h), GlyphStyle::Monospace, c.encode_utf8(&mut [0; 4]));
+            }
+        }
+        // A window on the first pair, and where the alphabet starts again.
+        let end = y + 2 * h + 10;
+        s.frame(Point::new(x(0) - 3, y), Point::new(x(1) - 4, end), 1);
+        let turn = x(26 - self.ui.number as isize) - 3;
+        s.line(Point::new(turn, y + h + 6), Point::new(turn, end));
+        s.line(Point::new(MARGIN, y + h + 5), Point::new(x(26), y + h + 5));
+        end + 2
+    }
+
+    /// The first characters of the plain message on their rails.
+    fn draw_rails(&self, y: isize) -> isize {
+        let s = &self.canvas;
+        let plain = match self.ui.mode {
+            Mode::Encrypt => Zeroizing::new(self.ui.input.clone()),
+            Mode::Decrypt => Zeroizing::new(self.ui.preview()),
+        };
+        let rails = self.ui.number.max(2) as isize;
+        let (step, down) = (11, 13);
+        let cycle = 2 * (rails - 1);
+        let at = |i: isize| {
+            let p = i % cycle;
+            Point::new(MARGIN + 6 + i * step, y + down * if p < rails { p } else { cycle - p })
+        };
+        for (i, c) in plain.chars().take(28).enumerate() {
+            let p = at(i as isize);
+            let c = if c == ' ' { '·' } else { c };
+            s.text_in(p, Point::new(p.x + step + 6, p.y + down), GlyphStyle::Small, c.encode_utf8(&mut [0; 4]));
+        }
+        y + rails * down + 4
+    }
+
+    /// The likeliest keys with what they make of the message.
+    fn draw_break(&self) {
+        let s = &self.canvas;
+        let c = self.ui.cipher;
+        let top = s.header(&format!("{} · likely keys", c.label()));
+        let bottom = self.footer_and_status("↑↓ look · ⏎ use this key · Backspace back");
+        let (small, h) = (s.line_height(GlyphStyle::Small), s.line_height(GlyphStyle::Regular) + 6);
+        let right = s.size().x - MARGIN;
+        s.text(top, GlyphStyle::Small, "Bars: how much the result reads like English.");
+        let mut y = top + small + 4;
+        for (i, g) in self.ui.guesses.iter().enumerate() {
+            let words = Zeroizing::new(key_line(&Zeroizing::new(g.key.describe())));
+            let shown: Zeroizing<String> = Zeroizing::new(words.chars().take(26).collect());
+            s.text_in(Point::new(MARGIN + 6, y + 3), Point::new(right - 104, y + h - 2), GlyphStyle::Regular, &shown);
+            s.frame(Point::new(right - 102, y + 6), Point::new(right - 4, y + h - 7), 1);
+            s.fill(Point::new(right - 102, y + 6), Point::new(right - 102 + 98 * g.like_english as isize / 100, y + h - 7), gam::menu::PixelColor::Dark);
+            if i == self.ui.guess {
+                s.frame(Point::new(MARGIN, y), Point::new(right, y + h - 1), 1);
+            }
+            y += h;
+        }
+        y += 8;
+        let letters = self.ui.input.chars().filter(char::is_ascii_alphabetic).count();
+        let note = match c {
+            CipherType::Substitution => "The common letters first, the rare ones by eye: some may still be wrong.",
+            _ if letters < 40 => "A short message: take this as a guess.",
+            _ => "",
+        };
+        if !note.is_empty() {
+            y = self.para(y, bottom, GlyphStyle::Small, note);
+        }
+        self.message(y, bottom, c, &Zeroizing::new(self.ui.guess_preview()));
     }
 
     fn draw_output(&self) {
@@ -301,7 +385,7 @@ impl App {
         let top = self.canvas.header("Letter frequency (ciphertext)");
         let small = self.canvas.line_height(GlyphStyle::Small);
         let bottom = self.canvas.size().y - small - 6; // where the footer will start
-        let y = self.para(top, bottom, GlyphStyle::Small, &frequency_hint(&self.ui.freq));
+        let y = self.para(top, bottom, GlyphStyle::Small, &format!("{} The upright marks are plain English.", frequency_hint(&self.ui.freq)));
         // Close the rows up a little if that lets the whole alphabet fit.
         let mono = self.canvas.line_height(GlyphStyle::Monospace);
         let row_h = if (bottom - y) / 26 >= 14 { mono.min((bottom - y) / 26) } else { mono };
@@ -309,7 +393,10 @@ impl App {
         self.ui.freq_visible = visible;
         self.ui.freq_top = self.ui.freq_top.min(26 - visible);
         self.canvas.footer(if visible < 26 { "↑↓ scroll · Backspace back" } else { "Backspace back" });
-        let max = self.ui.freq.iter().copied().max().unwrap_or(0).max(1) as isize;
+        let total: u32 = self.ui.freq.iter().sum();
+        // What English would have, on the same scale; ENGLISH is in ten-thousandths.
+        let most = self.ui.freq.iter().copied().max().unwrap_or(0) * 10_000;
+        let max = most.max(ENGLISH[4] * total).max(1) as isize;
         let left = MARGIN + 6 * MONO_W;
         let room = self.canvas.size().x - MARGIN - left;
         let mut bars = Vec::new();
@@ -317,8 +404,12 @@ impl App {
             let (n, y) = (self.ui.freq[i], y + row as isize * row_h);
             let count = if n > 0 { n.to_string() } else { "-".into() };
             self.canvas.text(y, GlyphStyle::Monospace, &format!("{} {count:>3}", (b'A' + i as u8) as char));
+            let usual = left + room * (ENGLISH[i] * total) as isize / max;
+            if total > 0 {
+                bars.push((Point::new(usual, y + 1), Point::new(usual + 1, y + row_h - 2)));
+            }
             if n > 0 {
-                bars.push((Point::new(left, y + 3), Point::new(left + (room * n as isize / max).max(2), y + row_h - 3)));
+                bars.push((Point::new(left, y + 3), Point::new(left + (room * (n * 10_000) as isize / max).max(2), y + row_h - 3)));
             }
         }
         self.canvas.fill_rects(bars, gam::menu::PixelColor::Dark);

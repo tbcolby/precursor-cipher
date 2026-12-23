@@ -1,6 +1,6 @@
 [package]
 name = "cipher-workshop"
-version = "0.2.0"
+version = "0.3.0"
 authors = ["Tyler Colby"]
 edition = "2021"
 description = "Cipher Workshop for Precursor: classical ciphers (Caesar, ROT13, Atbash, Vigenere, substitution, rail fence) with frequency analysis, for learning"

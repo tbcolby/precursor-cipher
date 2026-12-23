@@ -29,8 +29,11 @@ Keys are checked before the cipher runs, with a message on screen:
 - Encrypt or decrypt (M or F1 on the cipher list).
 - Each cipher shows a one-line description and its weakness.
 - The Caesar and rail fence key screens show what your message becomes as you turn the number. In decrypt mode, turn it until words appear: that is the whole attack.
+- **Break it** (F3 on the key screen while decrypting): the app tries the keys and lists the ones whose result reads most like English, with a bar for how much. All 25 shifts and every rail count are tried; for Vigenère it looks for keywords up to 12 letters, which wants about 15 letters of message per key letter; for a substitution it often finds the commoner letters when the message is near the 200 character limit, and leaves the rare ones to you; a shorter one may stay unread. It is a guess from letter pairs, and only for English.
+- **Something to try**: Enter on an empty message brings one, already hidden if you are decrypting.
+- The Caesar key screen slides one alphabet along the other; the rail fence shows the message on its rails.
 - In a rail fence every space is drawn as `·`, because the cipher moves spaces too and one at the end of a line would be lost when copying.
-- **Frequency analysis** of the ciphertext: a bar for every letter, the most common letter, and the Caesar shift you'd guess if it stands for E. The guess needs a few sentences of English to be any good.
+- **Frequency analysis** of the ciphertext: a bar for every letter next to a mark for what plain English has, the most common letter, and the Caesar shift you'd guess if it stands for E. The guess needs a few sentences of English to be any good.
 - **Reverse**: feed the result back in with the mode flipped, to check it decrypts. The next message goes back to the mode you picked.
 - **Save** a result (plaintext, ciphertext, cipher and key) to the PDDB; view it in full later, or delete it.
 
@@ -44,7 +47,7 @@ Keys are checked before the cipher runs, with a message on screen:
 | | S or F2 | Saved messages |
 | | Backspace / F4 | Leave the app |
 | Message | type | Printable ASCII, up to 200 characters |
-| | Enter | Next (key screen, or result for ROT13/Atbash) |
+| | Enter | Next (key screen, or result for ROT13/Atbash); on an empty field, bring a message |
 | | Backspace | Delete a character; on an empty field, back |
 | | F4 | Back to the cipher list |
 | Key (number) | ← → ↑ ↓ | Adjust (wraps at the ends) |
@@ -55,6 +58,10 @@ Keys are checked before the cipher runs, with a message on screen:
 | | Enter | Run (or show why the key is refused) |
 | | Backspace | Delete a letter; on an empty key, back |
 | | F4 | Back to the message |
+| Key, decrypting | F3 | Break it |
+| Likely keys | ↑ ↓ | Look at what each makes of the message |
+| | Enter | Use that key |
+| | Backspace / F4 | Back to the key |
 | Result | F or F1 | Frequency analysis |
 | | S or F2 | Save |
 | | R or F3 | Reverse |
@@ -87,7 +94,7 @@ PDDB dictionary `cipher.data`, one key per saved message named `m.<16 random hex
 - Input is printable ASCII (the keyboard's characters), up to 200 characters.
 - Message, key and result buffers are wiped when you leave a result and on drop (`zeroize`), and `Debug` output never contains them. Copies made by GAM when drawing, and transient buffers inside `serde_json` and the PDDB, are outside the app's control. This is hygiene, not a security claim.
 - The 0.1.0 key `saved_messages` (a JSON array) is not migrated: that version never compiled, so no device has such data.
-- Renode capture not yet run. `capture.py` is written but not executed; verification so far is the hosted build, clippy, lint and the host tests.
+- Not tested on a real device. It was run on Xous in an emulator.
 
 ## Build and test
 

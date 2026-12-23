@@ -4,6 +4,7 @@
 //!
 //! These ciphers are for learning. None of them protects anything.
 
+pub mod breaker;
 pub mod ciphers;
 pub mod entropy;
 pub mod record;
