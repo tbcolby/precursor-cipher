@@ -94,6 +94,7 @@ PDDB dictionary `cipher.data`, one key per saved message named `m.<16 random hex
 - Input is printable ASCII (the keyboard's characters), up to 200 characters.
 - Message, key and result buffers are wiped when you leave a result and on drop (`zeroize`), and `Debug` output never contains them. Copies made by GAM when drawing, and transient buffers inside `serde_json` and the PDDB, are outside the app's control. This is hygiene, not a security claim.
 - The 0.1.0 key `saved_messages` (a JSON array) is not migrated: that version never compiled, so no device has such data.
+- If the saved messages can't be listed (the PDDB refuses while another app is using it), the app says so and tries again at the next key and when it comes back to the front.
 - Not tested on a real device. It was run on Xous in an emulator.
 
 ## Build and test

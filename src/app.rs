@@ -49,6 +49,10 @@ fn to_input(key: Key) -> Input {
 }
 
 pub struct App {
+    /// The list of records could not be read (storage was busy): ask again.
+    unlisted: bool,
+    /// Some record could not be read: ask again when the app comes back to the front.
+    unread: bool,
     canvas: Canvas,
     store: Store,
     trng: Trng,
@@ -62,7 +66,7 @@ impl App {
     pub fn new(xns: &xous_names::XousNames, canvas: Canvas, store: Store) -> Self {
         let trng = Trng::new(xns).expect("can't connect to TRNG");
         let mut app = Self {
-            canvas,
+            unlisted: false, unread: false, canvas,
             store,
             trng,
             ui: Ui::new(),
@@ -82,6 +86,7 @@ impl App {
     pub fn reload(&mut self) {
         let mut saved = Vec::new();
         let mut unreadable = 0;
+        (self.unlisted, self.unread) = (false, false);
         match self.store.keys() {
             Ok(names) => {
                 for name in names.into_iter().filter(|n| is_record_key(n)) {
@@ -98,6 +103,7 @@ impl App {
                         }
                         Ok(None) => {}
                         Err(e) => {
+                            self.unread = true;
                             log::warn!("couldn't read {}: {:?}", name, e.kind());
                             unreadable += 1;
                         }
@@ -105,8 +111,9 @@ impl App {
                 }
             }
             Err(e) => {
+                self.unlisted = true;
                 log::error!("couldn't list keys: {:?}", e.kind());
-                self.ui.status = "Couldn't read saved messages".into();
+                self.ui.status = "Storage was busy: saved messages not shown. Press a key.".into();
             }
         }
         self.ui.set_saved(saved, unreadable);
@@ -114,6 +121,14 @@ impl App {
     }
 
     pub fn on_key(&mut self, key: Key) -> Action {
+        // Never go on as if nothing were stored.
+        if self.unlisted && !matches!(key, Key::Backspace | Key::F(4)) {
+            self.ui.status.clear();
+            self.reload();
+            if self.unlisted {
+                return Action::Stay;
+            }
+        }
         // The one search that takes most of a second: say so first.
         if key == Key::F(3) && self.ui.screen == Screen::Key && self.ui.mode == Mode::Decrypt && self.ui.cipher == CipherType::Substitution {
             self.ui.status = "Trying alphabets…".into();
@@ -156,6 +171,10 @@ impl App {
 
     pub fn on_foreground(&mut self) {
         self.canvas.refresh_size();
+        if self.unlisted || self.unread {
+            self.ui.status.clear();
+            self.reload();
+        }
         self.draw();
     }
 
