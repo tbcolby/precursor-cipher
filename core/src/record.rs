@@ -70,6 +70,9 @@ impl Record {
         serde_json::from_slice(bytes).map_err(|_| RecordError::Unparsable)
     }
 
+    /// The key as a line of its own; see [`key_line`].
+    pub fn key_line(&self) -> String { key_line(&self.key_info) }
+
     /// One line for the saved list: cipher and the start of the plaintext.
     pub fn title(&self, max_chars: usize) -> String {
         let mut s = format!("[{}] ", self.cipher.label());
@@ -80,6 +83,31 @@ impl Record {
         }
         s
     }
+}
+
+/// `shift=3` as `Shift: 3`, for the screen.
+pub fn key_line(info: &str) -> String {
+    match info.split_once('=') {
+        Some((what, value)) => {
+            let (first, rest) = what.split_at(what.chars().next().map_or(0, char::len_utf8));
+            format!("{}{rest}: {value}", first.to_uppercase())
+        }
+        None => "No key".into(),
+    }
+}
+
+/// `text` with each space shown as `·`, `cols` characters to a line. A rail
+/// fence moves spaces about, and one at the end of a line, or two together,
+/// can't be seen or copied otherwise.
+pub fn show_spaces(text: &str, cols: usize) -> String {
+    let mut out = String::with_capacity(text.len() * 2 + text.len() / cols.max(1));
+    for (i, c) in text.chars().enumerate() {
+        if i > 0 && i % cols.max(1) == 0 {
+            out.push('\n');
+        }
+        out.push(if c == ' ' { '·' } else { c });
+    }
+    out
 }
 
 /// True for PDDB key names this app wrote.
@@ -156,5 +184,19 @@ mod tests {
     fn title_truncates_by_chars() {
         assert_eq!(sample().title(6), "[Vigenere] ATTACK…");
         assert_eq!(sample().title(40), "[Vigenere] ATTACKATDAWN");
+    }
+
+    #[test]
+    fn key_lines_read_well() {
+        // Regression: the screen said "Key: key=LEMON".
+        for (info, want) in [("key=LEMON", "Key: LEMON"), ("shift=3", "Shift: 3"), ("rails=3", "Rails: 3"), ("(none)", "No key"), ("", "No key")] {
+            assert_eq!(key_line(info), want);
+        }
+    }
+
+    #[test]
+    fn spaces_can_be_seen() {
+        assert_eq!(show_spaces("a  b ", 3), "a··\nb·");
+        assert_eq!(show_spaces("", 3), "");
     }
 }

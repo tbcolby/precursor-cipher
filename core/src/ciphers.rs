@@ -394,10 +394,13 @@ pub fn caesar_guess(counts: &[u32; 26]) -> Option<u8> {
     Some((top + 26 - 4) % 26)
 }
 
-/// One bar-chart row: `E:  12 ######`.
-pub fn frequency_bar(letter: char, count: u32, max_count: u32, bar_width: usize) -> String {
-    let w = if max_count > 0 { (count as usize * bar_width) / max_count as usize } else { 0 };
-    format!("{}: {:>3} {}", letter, count, "#".repeat(w))
+/// What the commonest letter suggests, for the frequency screen.
+pub fn frequency_hint(counts: &[u32; 26]) -> String {
+    match (most_common(counts), caesar_guess(counts)) {
+        (Some(t), Some(0)) => format!("Most common: {t}, as in plain English. A Caesar shift is unlikely."),
+        (Some(t), Some(g)) => format!("Most common: {t}. If it stands for E, Caesar shift = {g}."),
+        _ => "No letters to count.".into(),
+    }
 }
 
 #[cfg(test)]
@@ -570,9 +573,10 @@ mod tests {
     }
 
     #[test]
-    fn bar_scales() {
-        assert_eq!(frequency_bar('E', 10, 10, 5), "E:  10 #####");
-        assert_eq!(frequency_bar('Q', 0, 0, 5), "Q:   0 ");
-        assert_eq!(frequency_bar('T', 5, 10, 4), "T:   5 ##");
+    fn hint_never_offers_shift_zero() {
+        // Regression: "Caesar shift = 0", which is not one of the keys.
+        assert!(frequency_hint(&frequencies("EEE")).contains("unlikely"));
+        assert!(frequency_hint(&frequencies("HHH")).ends_with("shift = 3."));
+        assert_eq!(frequency_hint(&frequencies("1 2")), "No letters to count.");
     }
 }

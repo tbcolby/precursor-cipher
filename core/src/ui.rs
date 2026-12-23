@@ -7,7 +7,7 @@
 
 use zeroize::Zeroize;
 
-use crate::ciphers::{frequencies, CipherKey, CipherType, KeyKind};
+use crate::ciphers::{frequencies, CipherKey, CipherType, KeyKind, VIGENERE_MAX};
 use crate::entropy::Entropy;
 use crate::record::{new_key, Record, RECORD_VERSION};
 
@@ -85,6 +85,8 @@ pub struct Saved {
 pub struct Ui {
     pub screen: Screen,
     pub mode: Mode,
+    /// The mode picked on the cipher list. Reverse flips `mode` for one result only.
+    picked_mode: Mode,
     pub cursor: usize,
     pub cipher: CipherType,
     /// The message being typed (plaintext when encrypting, ciphertext when decrypting).
@@ -153,10 +155,12 @@ impl Ui {
         Ui {
             screen: Screen::Select,
             mode: Mode::Encrypt,
+            picked_mode: Mode::Encrypt,
             cursor: 0,
             cipher: CipherType::Caesar,
-            input: String::new(),
-            key_text: String::new(),
+            // Full size from the start: a growing String leaves unwiped copies.
+            input: String::with_capacity(MAX_INPUT),
+            key_text: String::with_capacity(VIGENERE_MAX),
             number: 3,
             digits: String::new(),
             key: None,
@@ -234,7 +238,10 @@ impl Ui {
                 }
                 self.screen = Screen::Input;
             }
-            Input::Char('m') | Input::Char('M') | Input::F(1) => self.mode = self.mode.flip(),
+            Input::Char('m') | Input::Char('M') | Input::F(1) => {
+                self.mode = self.mode.flip();
+                self.picked_mode = self.mode;
+            }
             Input::Char('s') | Input::Char('S') | Input::F(2) => self.screen = Screen::Saved,
             k if k.is_back() => return Effect::Leave,
             _ => {}
@@ -324,6 +331,23 @@ impl Ui {
         Effect::None
     }
 
+    /// What the message becomes with the number on the dial (shift or rails).
+    /// Turning the dial in decrypt mode until this reads as words is how
+    /// these two are broken by hand.
+    pub fn preview(&self) -> String {
+        match (self.cipher.key_kind(), CipherKey::new(self.cipher, self.number, "")) {
+            (KeyKind::Number { .. }, Ok(k)) => self.apply(&k),
+            _ => String::new(),
+        }
+    }
+
+    fn apply(&self, k: &CipherKey) -> String {
+        match self.mode {
+            Mode::Encrypt => k.encrypt(&self.input),
+            Mode::Decrypt => k.decrypt(&self.input),
+        }
+    }
+
     /// Letters a substitution alphabet still needs, for the key screen.
     pub fn missing_letters(&self) -> String {
         ('A'..='Z').filter(|c| !self.key_text.contains(*c)).collect()
@@ -333,10 +357,7 @@ impl Ui {
         match key {
             Ok(k) => {
                 self.output.zeroize();
-                self.output = match self.mode {
-                    Mode::Encrypt => k.encrypt(&self.input),
-                    Mode::Decrypt => k.decrypt(&self.input),
-                };
+                self.output = self.apply(&k);
                 self.key = Some(k);
                 self.output_saved = false;
                 self.screen = Screen::Output;
@@ -364,6 +385,7 @@ impl Ui {
             }
             k if k.is_back() || k == Input::Enter => {
                 self.clear_work();
+                self.mode = self.picked_mode;
                 self.screen = Screen::Select;
             }
             _ => {}
@@ -383,6 +405,12 @@ impl Ui {
                 return Effect::None;
             }
         };
+        if self.saved.iter().any(|s| s.key == key) {
+            // 64 random bits don't repeat; a stuck source does, and writing would
+            // replace the other message.
+            self.status = "TRNG error: not saved".into();
+            return Effect::None;
+        }
         let (plain, cipher) = self.plain_and_cipher();
         let record = Record {
             version: RECORD_VERSION,
@@ -399,8 +427,8 @@ impl Ui {
         self.saved.push(Saved { key, record });
         self.output_saved = true;
         self.status = match basis {
-            Some(b) => format!("Saved (basis {b})"),
-            None => "Saved".into(),
+            Some(b) => format!("Saved, plaintext and key too (basis {b})"),
+            None => "Saved, plaintext and key too".into(),
         };
     }
 
@@ -655,6 +683,48 @@ mod tests {
     }
 
     #[test]
+    fn reverse_does_not_change_the_mode_for_the_next_message() {
+        // Regression: after R the cipher list was left in Decrypt, and the next
+        // message typed was "decrypted".
+        let mut ui = Ui::new();
+        to_output(&mut ui);
+        press(&mut ui, &[Input::Char('r'), Input::Enter]);
+        assert_eq!((ui.screen, ui.mode), (Screen::Select, Mode::Encrypt));
+        press(&mut ui, &[Input::Char('m')]);
+        to_output(&mut ui);
+        press(&mut ui, &[Input::Char('r'), Input::Enter]);
+        assert_eq!(ui.mode, Mode::Decrypt);
+    }
+
+    #[test]
+    fn the_dial_previews_the_result() {
+        let mut ui = Ui::new();
+        press(&mut ui, &[Input::Char('m')]);
+        pick(&mut ui, CipherType::Caesar);
+        type_str(&mut ui, "WKH JHHVH NQRZ.");
+        press(&mut ui, &[Input::Enter]);
+        type_str(&mut ui, "1");
+        assert_eq!(ui.preview(), "VJG IGGUG MPQY.");
+        press(&mut ui, &[Input::Right, Input::Right]);
+        assert_eq!(ui.preview(), "THE GEESE KNOW.");
+        press(&mut ui, &[Input::Enter]);
+        assert_eq!(ui.output, "THE GEESE KNOW.");
+    }
+
+    #[test]
+    fn a_new_message_never_replaces_another() {
+        let mut ui = Ui::new();
+        to_output(&mut ui);
+        let Effect::Save(k, r) = press(&mut ui, &[Input::Char('s')]) else { panic!() };
+        ui.on_saved(k, r, None);
+        press(&mut ui, &[Input::Enter]);
+        to_output(&mut ui);
+        // Same seed, same name.
+        assert!(matches!(press(&mut ui, &[Input::Char('s')]), Effect::None));
+        assert_eq!(ui.status, "TRNG error: not saved");
+    }
+
+    #[test]
     fn decrypt_mode() {
         let mut ui = Ui::new();
         press(&mut ui, &[Input::Char('m')]);
@@ -687,7 +757,7 @@ mod tests {
         assert_eq!(rec.ciphertext, "DRAZIW");
         assert_eq!(rec.seq, 1);
         ui.on_saved(key, rec, Some(".System"));
-        assert_eq!(ui.status, "Saved (basis .System)");
+        assert_eq!(ui.status, "Saved, plaintext and key too (basis .System)");
         assert!(matches!(press(&mut ui, &[Input::Char('s')]), Effect::None));
         assert_eq!(ui.status, "Already saved");
     }

@@ -28,9 +28,10 @@ Keys are checked before the cipher runs, with a message on screen:
 
 - Encrypt or decrypt (M or F1 on the cipher list).
 - Each cipher shows a one-line description and its weakness.
-- Caesar key screen previews `A→? B→? Z→?`.
-- **Frequency analysis** of the ciphertext: a bar for every letter, the most common letter, and the Caesar shift you'd guess if it stands for E.
-- **Reverse**: feed the result back in with the mode flipped, to check it decrypts.
+- The Caesar and rail fence key screens show what your message becomes as you turn the number. In decrypt mode, turn it until words appear: that is the whole attack.
+- In a rail fence every space is drawn as `·`, because the cipher moves spaces too and one at the end of a line would be lost when copying.
+- **Frequency analysis** of the ciphertext: a bar for every letter, the most common letter, and the Caesar shift you'd guess if it stands for E. The guess needs a few sentences of English to be any good.
+- **Reverse**: feed the result back in with the mode flipped, to check it decrypts. The next message goes back to the mode you picked.
 - **Save** a result (plaintext, ciphertext, cipher and key) to the PDDB; view it in full later, or delete it.
 
 ## Keys
@@ -73,7 +74,7 @@ The menu key `∴` opens the system menu; the app never sees it.
 PDDB dictionary `cipher.data`, one key per saved message named `m.<16 random hex>`, holding JSON `{"version":1, "seq", "cipher", "key_info", "plaintext", "ciphertext"}`.
 
 - **A saved message stores the plaintext and the key next to the ciphertext.** That is the point of a workshop, and it means the cipher adds nothing: the only protection is PDDB encryption, and anyone who can unlock the basis can read it.
-- New messages go to the most recently unlocked basis, and the confirmation says which basis. An existing key is only rewritten in its own basis.
+- New messages go to the most recently unlocked basis, and the confirmation says which basis, and that the plaintext and key went with it. An existing key is only rewritten in its own basis.
 - When a basis is locked or unlocked the list is reloaded, so messages from a locked basis disappear from memory and screen.
 - Record names are random, so there is no counter to lose or collide. If the TRNG fails, the message isn't saved and the app says so.
 - A record that can't be parsed, or that a newer version wrote, is counted as "unreadable" and left untouched.
@@ -86,7 +87,7 @@ PDDB dictionary `cipher.data`, one key per saved message named `m.<16 random hex
 - Input is printable ASCII (the keyboard's characters), up to 200 characters.
 - Message, key and result buffers are wiped when you leave a result and on drop (`zeroize`), and `Debug` output never contains them. Copies made by GAM when drawing, and transient buffers inside `serde_json` and the PDDB, are outside the app's control. This is hygiene, not a security claim.
 - The 0.1.0 key `saved_messages` (a JSON array) is not migrated: that version never compiled, so no device has such data.
-- Renode capture not yet run. `capture.py` is written but not executed; verification so far is the hosted build, clippy, lint and 51 host tests.
+- Renode capture not yet run. `capture.py` is written but not executed; verification so far is the hosted build, clippy, lint and the host tests.
 
 ## Build and test
 

@@ -2,8 +2,8 @@
 //! made by `cipher_workshop_core::Ui`; this file maps keys to it, carries out
 //! its effects, and draws its state.
 
-use cipher_workshop_core::ciphers::{caesar_guess, frequency_bar, most_common};
-use cipher_workshop_core::record::is_record_key;
+use cipher_workshop_core::ciphers::frequency_hint;
+use cipher_workshop_core::record::{is_record_key, key_line, show_spaces};
 use cipher_workshop_core::{CipherType, Effect, Entropy, EntropyError, Input, KeyKind, Mode, Record, Saved, Screen, Ui};
 use gam::menu::Point;
 use gam::GlyphStyle;
@@ -16,6 +16,9 @@ use zeroize::Zeroizing;
 
 /// PDDB dictionary. One key per saved message (`m.<16 hex>`).
 pub const DICT: &str = "cipher.data";
+
+/// Width of a Monospace character with its gap, in pixels.
+const MONO_W: isize = 8;
 
 #[derive(PartialEq, Eq)]
 pub enum Action {
@@ -169,6 +172,20 @@ impl App {
         y + self.canvas.text_in(Point::new(MARGIN, y), Point::new(w - MARGIN, bottom), style, text) + 4
     }
 
+    /// A message in fixed-width type. The rail fence moves spaces, so there
+    /// each one is drawn as a dot.
+    fn message(&self, y: isize, bottom: isize, cipher: CipherType, text: &str) {
+        if cipher == CipherType::RailFence {
+            let cols = (self.canvas.size().x - 2 * MARGIN - 1) / MONO_W;
+            let y = self.para(y, bottom, GlyphStyle::Monospace, &Zeroizing::new(show_spaces(text, cols.max(1) as usize)));
+            if text.contains(' ') {
+                self.para(y, bottom, GlyphStyle::Small, "· is a space");
+            }
+        } else {
+            self.para(y, bottom, GlyphStyle::Monospace, text);
+        }
+    }
+
     pub fn draw(&mut self) {
         self.canvas.clear();
         match self.ui.screen {
@@ -186,7 +203,7 @@ impl App {
 
     fn draw_select(&mut self) {
         let top = self.canvas.header(&format!("Cipher Workshop · {}", self.ui.mode.label()));
-        let bottom = self.footer_and_status("↑↓ ⏎ pick · M mode · S saved · ⌫ quit");
+        let bottom = self.footer_and_status("⏎ pick · M encrypt/decrypt · S saved · Backspace quit");
         let labels: Vec<&str> = CipherType::ALL.iter().map(|c| c.label()).collect();
         // Leave room under the list for the description of the highlighted cipher.
         let info_h = 4 * self.canvas.line_height(GlyphStyle::Small);
@@ -207,7 +224,7 @@ impl App {
             Mode::Decrypt => "ciphertext",
         };
         let mut y = self.canvas.header(&format!("{} · {}", c.label(), self.ui.mode.label()));
-        let bottom = self.footer_and_status("type · ⏎ next · ⌫ delete/back · F4 back");
+        let bottom = self.footer_and_status("type · ⏎ next · F4 back");
         y += self.canvas.text(y, GlyphStyle::Small, &format!("Type the {} ({}/200):", what, self.ui.input.len()));
         let mut shown = Zeroizing::new(String::with_capacity(self.ui.input.len() + 1));
         shown.push_str(&self.ui.input);
@@ -223,17 +240,30 @@ impl App {
         y += 4;
         match c.key_kind() {
             KeyKind::Number { .. } => {
-                self.footer_and_status("←→ or digits · ⏎ run · ⌫ back");
+                let bottom = self.footer_and_status("←→ or digits · ⏎ run · Backspace back");
                 let name = if c == CipherType::Caesar { "Shift" } else { "Rails" };
                 y += self.canvas.text(y, GlyphStyle::Bold, &format!("{}:  ◂ {} ▸", name, self.ui.number));
                 if c == CipherType::Caesar {
                     let s = self.ui.number;
-                    let preview = format!("A→{}  B→{}  Z→{}", (b'A' + s % 26) as char, (b'A' + (1 + s) % 26) as char, (b'A' + (25 + s) % 26) as char);
-                    self.canvas.text(y, GlyphStyle::Regular, &preview);
+                    let pair = |i: u8| {
+                        let (plain, cipher) = ((b'A' + i) as char, (b'A' + (i + s) % 26) as char);
+                        match self.ui.mode {
+                            Mode::Encrypt => format!("{plain}→{cipher}"),
+                            Mode::Decrypt => format!("{cipher}→{plain}"),
+                        }
+                    };
+                    let preview = format!("{}  {}  {}", pair(0), pair(1), pair(25));
+                    y += self.canvas.text(y, GlyphStyle::Regular, &preview);
                 }
+                let label = match self.ui.mode {
+                    Mode::Encrypt => "Your message becomes:",
+                    Mode::Decrypt => "Turn until this reads as words:",
+                };
+                y += self.canvas.text(y + 10, GlyphStyle::Small, label) + 10;
+                self.message(y, bottom, c, &Zeroizing::new(self.ui.preview()));
             }
             KeyKind::Letters { max } => {
-                let bottom = self.footer_and_status("letters · ⏎ run · ⌫ delete/back · F4 back");
+                let bottom = self.footer_and_status("letters · ⏎ run · F4 back");
                 let mut shown = Zeroizing::new(String::with_capacity(self.ui.key_text.len() + 1));
                 shown.push_str(&self.ui.key_text);
                 shown.push('_');
@@ -244,7 +274,7 @@ impl App {
                 }
             }
             KeyKind::None => {
-                self.footer_and_status("⌫ back");
+                self.footer_and_status("Backspace back");
             }
         }
     }
@@ -252,44 +282,52 @@ impl App {
     fn draw_output(&self) {
         let c = self.ui.cipher;
         let mut y = self.canvas.header(&format!("{} · {}ed", c.label(), self.ui.mode.label()));
-        let bottom = self.footer_and_status("F freq · S save · R reverse · ⌫ new");
+        let bottom = self.footer_and_status("F letter count · S save · R reverse · Backspace new");
         let (in_label, out_label) = match self.ui.mode {
             Mode::Encrypt => ("Plain:", "Cipher:"),
             Mode::Decrypt => ("Cipher:", "Plain:"),
         };
-        let key_info = Zeroizing::new(self.ui.key_info());
-        y += self.canvas.text(y, GlyphStyle::Small, &format!("Key: {}", key_info.as_str()));
+        let key = Zeroizing::new(key_line(&Zeroizing::new(self.ui.key_info())));
+        y += self.canvas.text(y, GlyphStyle::Small, &key);
         let half = y + (bottom - y) / 2;
         y += self.canvas.text(y, GlyphStyle::Small, in_label);
-        self.para(y, half - 4, GlyphStyle::Monospace, &self.ui.input);
+        self.message(y, half - 4, c, &self.ui.input);
         self.canvas.line(Point::new(MARGIN, half - 2), Point::new(self.canvas.size().x - MARGIN, half - 2));
         let y = half + self.canvas.text(half, GlyphStyle::Small, out_label);
-        self.para(y, bottom, GlyphStyle::Monospace, &self.ui.output);
+        self.message(y, bottom, c, &self.ui.output);
     }
 
     fn draw_frequency(&mut self) {
         let top = self.canvas.header("Letter frequency (ciphertext)");
-        let bottom = self.footer_and_status("↑↓ scroll · ⏎/⌫ back");
         let small = self.canvas.line_height(GlyphStyle::Small);
-        let hint = match (most_common(&self.ui.freq), caesar_guess(&self.ui.freq)) {
-            (Some(t), Some(g)) => format!("Most common: {t}. If it stands for E, Caesar shift = {g}."),
-            _ => "No letters to count.".to_string(),
-        };
-        let y = self.para(top, bottom, GlyphStyle::Small, &hint);
-        let visible = rows_that_fit(bottom - y, small).clamp(1, 26);
+        let bottom = self.canvas.size().y - small - 6; // where the footer will start
+        let y = self.para(top, bottom, GlyphStyle::Small, &frequency_hint(&self.ui.freq));
+        // Close the rows up a little if that lets the whole alphabet fit.
+        let mono = self.canvas.line_height(GlyphStyle::Monospace);
+        let row_h = if (bottom - y) / 26 >= 14 { mono.min((bottom - y) / 26) } else { mono };
+        let visible = rows_that_fit(bottom - y, row_h).clamp(1, 26);
         self.ui.freq_visible = visible;
         self.ui.freq_top = self.ui.freq_top.min(26 - visible);
-        let max = self.ui.freq.iter().copied().max().unwrap_or(0);
+        self.canvas.footer(if visible < 26 { "↑↓ scroll · Backspace back" } else { "Backspace back" });
+        let max = self.ui.freq.iter().copied().max().unwrap_or(0).max(1) as isize;
+        let left = MARGIN + 6 * MONO_W;
+        let room = self.canvas.size().x - MARGIN - left;
+        let mut bars = Vec::new();
         for (row, i) in (self.ui.freq_top..(self.ui.freq_top + visible).min(26)).enumerate() {
-            let bar = frequency_bar((b'A' + i as u8) as char, self.ui.freq[i], max, 24);
-            self.canvas.text(y + row as isize * small, GlyphStyle::Small, &bar);
+            let (n, y) = (self.ui.freq[i], y + row as isize * row_h);
+            let count = if n > 0 { n.to_string() } else { "-".into() };
+            self.canvas.text(y, GlyphStyle::Monospace, &format!("{} {count:>3}", (b'A' + i as u8) as char));
+            if n > 0 {
+                bars.push((Point::new(left, y + 3), Point::new(left + (room * n as isize / max).max(2), y + row_h - 3)));
+            }
         }
+        self.canvas.fill_rects(bars, gam::menu::PixelColor::Dark);
     }
 
     fn draw_saved(&mut self) {
         let n = self.ui.saved.len();
         let top = self.canvas.header(&format!("Saved messages ({n})"));
-        let mut bottom = self.footer_and_status("⏎ view · D delete · ⌫ back");
+        let mut bottom = self.footer_and_status("⏎ view · D delete · Backspace back");
         if self.ui.unreadable > 0 {
             let h = self.canvas.line_height(GlyphStyle::Small);
             self.canvas.text(bottom - h, GlyphStyle::Small, &format!("{} unreadable record(s) left untouched", self.ui.unreadable));
@@ -308,14 +346,15 @@ impl App {
     fn draw_view(&self) {
         let Some(s) = self.ui.selected() else { return };
         let r = &s.record;
-        let mut y = self.canvas.header(&format!("{} · {}", r.cipher.label(), r.key_info));
-        let bottom = self.footer_and_status("D delete · ⏎/⌫ back");
+        let mut y = self.canvas.header(r.cipher.label());
+        let bottom = self.footer_and_status("D delete · Backspace back");
+        y += self.canvas.text(y, GlyphStyle::Small, &Zeroizing::new(r.key_line()));
         let half = y + (bottom - y) / 2;
         y += self.canvas.text(y, GlyphStyle::Small, "Plain:");
-        self.para(y, half - 4, GlyphStyle::Monospace, &r.plaintext);
+        self.message(y, half - 4, r.cipher, &r.plaintext);
         self.canvas.line(Point::new(MARGIN, half - 2), Point::new(self.canvas.size().x - MARGIN, half - 2));
         let y = half + self.canvas.text(half, GlyphStyle::Small, "Cipher:");
-        self.para(y, bottom, GlyphStyle::Monospace, &r.ciphertext);
+        self.message(y, bottom, r.cipher, &r.ciphertext);
     }
 
     fn draw_confirm(&self) {
